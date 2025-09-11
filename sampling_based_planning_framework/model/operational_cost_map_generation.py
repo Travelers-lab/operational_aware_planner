@@ -71,7 +71,7 @@ class OperationCostMapGenerator:
                     object_region = (object_mask > 0) & (binary_map > 0.5)
                     cost_map[object_region] = object_cost
 
-                    print(f"Applied cost {object_cost:.3f} to object {obj_id}")
+                    # print(f"Applied cost {object_cost:.3f} to object {obj_id}")
 
             except Exception as e:
                 print(f"Error processing object {obj_id}: {str(e)}")

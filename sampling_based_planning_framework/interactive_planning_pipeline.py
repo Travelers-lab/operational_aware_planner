@@ -73,12 +73,67 @@ class IntegratedMotionPlanningPipeline:
         """
         self.perception_pipeline.set_grid_map(grid_map)
 
+    def run_perception_pipeline(self,
+                                return_intermediate: bool = False
+                                ):
+        # Step 1: Run perception pipeline
+        # print("Running perception pipeline...")
+        point_cloud, self.objects_dict, self.history_point_cloud = self.perception_pipeline.run_full_pipeline(
+            objects_dict=self.objects_dict,
+            binary_grid_map=self.completed_map,
+            history_point_cloud=self.history_point_cloud
+        )
+
+        grid_point_cloud = [self.perception_pipeline.object_manager.coordinate_transform(pose, to_grid=True) for pose in
+                            point_cloud]
+
+        map_generation_results = self.map_generation_pipeline.generate_operational_cost_map(
+            point_cloud_coordinates=grid_point_cloud,
+            objects_dict=self.objects_dict,
+            return_intermediate=return_intermediate
+        )
+
+        # Extract cost maps
+        if return_intermediate and isinstance(map_generation_results, dict):
+            self.cost_map = map_generation_results.get('cost_map')
+            self.completed_map = map_generation_results.get('completed_map')
+        elif isinstance(map_generation_results, (list, tuple)) and len(map_generation_results) >= 2:
+            self.cost_map, self.completed_map = map_generation_results[:2]
+        else:
+            self.cost_map = map_generation_results[0]
+            self.completed_map = map_generation_results[1]  # Fallback if only one map is returned
+
+
+    def run_planning_pipeline(self,
+                              motion_mission: Dict[str, Any],
+                              ):
+
+        self.planning_results = self.motion_planning_pipeline.execute_full_pipeline(
+            cost_map=self.completed_map,
+            objects_dict=self.objects_dict,
+            motion_mission=motion_mission,
+            map_to_grid=self.coord_transform
+        )
+
+        # Trajectory Optimization
+        planned_trajectory = [
+            np.array(self.perception_pipeline.object_manager.coordinate_transform(grid, to_grid=False))
+            for grid in self.planning_results['path']]
+
+        optimized_path = self.motion_planning_pipeline.optimize_trajectory(planned_trajectory)
+
+        # Prepare final results
+        results = {
+            'planning_success': self.planning_results.get('success', False),
+            'planned_path': optimized_path,
+            'planning_time': self.planning_results.get('planning_time', 0)
+        }
+        return results, self.completed_map
+
+
     def run_full_pipeline(self,
-                          objects_dict: Dict[str, Dict[str, Any]],
-                          binary_grid_map: np.ndarray,
                           motion_mission: Dict[str, Any],
-                          history_point_cloud: List[List[float]],
-                          return_intermediate: bool = False) -> Dict[str, Any]:
+                          return_intermediate: bool = False) -> Tuple[Dict[str, Any], np.array]:
         """
         Execute the complete motion planning pipeline.
 
@@ -109,22 +164,20 @@ class IntegratedMotionPlanningPipeline:
         Returns:
             Dictionary containing planning results and optionally intermediate data
         """
-        # Store initial objects dictionary
-        self.objects_dict = objects_dict.copy()
 
         # Step 1: Run perception pipeline
         # print("Running perception pipeline...")
-        point_cloud = self.perception_pipeline.run_full_pipeline(
+        point_cloud, self.objects_dict, self.history_point_cloud = self.perception_pipeline.run_full_pipeline(
             objects_dict=self.objects_dict,
-            binary_grid_map=binary_grid_map,
-            history_point_cloud=history_point_cloud
+            binary_grid_map=self.completed_map,
+            history_point_cloud=self.history_point_cloud
         )
 
         grid_point_cloud = [self.perception_pipeline.object_manager.coordinate_transform(pose, to_grid=True) for pose in point_cloud]
 
         map_generation_results = self.map_generation_pipeline.generate_operational_cost_map(
             point_cloud_coordinates=grid_point_cloud,
-            objects_dict=objects_dict,
+            objects_dict=self.objects_dict,
             return_intermediate=return_intermediate
         )
 
@@ -135,13 +188,13 @@ class IntegratedMotionPlanningPipeline:
         elif isinstance(map_generation_results, (list, tuple)) and len(map_generation_results) >= 2:
             self.cost_map, self.completed_map = map_generation_results[:2]
         else:
-            self.cost_map = map_generation_results
-            self.completed_map = self.cost_map  # Fallback if only one map is returned
+            self.cost_map = map_generation_results[0]
+            self.completed_map = map_generation_results[1]  # Fallback if only one map is returned
 
         # Step 3: Run motion planning pipeline
         # print("Running motion planning pipeline...")
         self.planning_results = self.motion_planning_pipeline.execute_full_pipeline(
-            cost_map=self.completed_map,
+            cost_map=self.cost_map,
             objects_dict=self.objects_dict,
             motion_mission=motion_mission,
             map_to_grid=self.coord_transform
@@ -150,7 +203,6 @@ class IntegratedMotionPlanningPipeline:
         # Trajectory Optimization
         planned_trajectory = [np.array(self.perception_pipeline.object_manager.coordinate_transform(grid, to_grid=False))
                               for grid in self.planning_results['path']]
-        print(type(planned_trajectory), motion_mission["target_position"], )
 
         optimized_path = self.motion_planning_pipeline.optimize_trajectory(planned_trajectory)
 
@@ -158,19 +210,9 @@ class IntegratedMotionPlanningPipeline:
         results = {
             'planning_success': self.planning_results.get('success', False),
             'planned_path': optimized_path,
-            'planning_time': self.planning_results.get('planning_time', 0),
-            'iterations': self.planning_results.get('iterations', 0)
+            'planning_time': self.planning_results.get('planning_time', 0)
         }
-
-        # Add intermediate results if requested
-        if return_intermediate:
-            results.update({
-                'point_cloud': point_cloud,
-                'history_point_cloud': self.history_point_cloud,
-                'map_generation_results': map_generation_results,
-                'motion_planning_results': self.planning_results
-            })
-        return results
+        return results, self.completed_map
 
     def get_current_state(self) -> Dict[str, Any]:
         """

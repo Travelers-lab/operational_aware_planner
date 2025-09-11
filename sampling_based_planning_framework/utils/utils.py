@@ -142,7 +142,7 @@ class CoordinateConverter:
             np.ndarray: Discrete grid coordinates as integers
         """
         grid_coords = self.world_to_grid(world_coords)
-        return np.floor(grid_coords).astype(int)
+        return grid_coords.astype(int).tolist()
 
     def _is_valid_grid_coord(self, grid_coord: np.ndarray) -> bool:
         """Check if grid coordinate is within valid range."""

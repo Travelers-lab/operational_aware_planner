@@ -1,10 +1,10 @@
-import numpy as np
-from typing import Dict, List, Tuple, Any, Optional
-from scipy import spatial, ndimage
-from sklearn.cluster import DBSCAN
 import matplotlib.pyplot as plt
 import copy
 from dataclasses import dataclass, field
+import numpy as np
+from typing import List, Dict, Any, Tuple
+from scipy import spatial
+import warnings
 
 @dataclass
 class Config:
@@ -44,6 +44,8 @@ class ObjectRecognitionAndStorage:
         self.x_max, self.y_max = self.work_space[1]
         self.x_range = self.x_max - self.x_min
         self.y_range = self.y_max - self.y_min
+
+        self.object_dict = {}
 
     def coordinate_transform(self,
                              coord: List[float],
@@ -141,129 +143,216 @@ class ObjectRecognitionAndStorage:
 
         return False
 
-    def object_contour_inference(self,
-                                 grid_map: np.ndarray,
-                                 contact_point: List[float]) -> Dict[str, Any]:
+
+
+    def object_update(self, contact_data: List[List[float]], grid_map: np.ndarray) -> None:
         """
-        Infer object contour from binary grid map and contact point.
+        Process contact data and update the object dictionary.
 
         Args:
-            grid_map: 100x100 binary occupancy grid map
-            contact_point: Contact point coordinates [x, y] in workspace
+            contact_data: List of contact points in the format
+                         [[x1, y1], [x2, y2], [x3, y3]]
+            grid_map: 2D numpy array representing the grid map
+        """
+        if not contact_data or len(contact_data) < 3:
+            warnings.warn("Invalid contact data: insufficient points")
+            return
+
+        # Transform contact points to grid coordinates
+
+        grid_point = self.coordinate_transform(contact_data[0], to_grid=True)
+
+        # Use the first contact point as reference for object matching
+        reference_point = grid_point
+
+        # Find closest existing object
+        closest_object_id = None
+        min_distance = float('inf')
+
+        for obj_id, obj_data in self.object_dict.items():
+            if 'contour_equation' in obj_data and obj_data['contour_equation'] is not None:
+                center = obj_data['contour_equation']['params']['center']
+                distance = np.linalg.norm(np.array(contact_data[0]) - np.array(center))
+
+                if distance < min_distance:
+                    min_distance = distance
+                    closest_object_id = obj_id
+
+        # Check if close to existing object
+        if min_distance < 0.01 and closest_object_id is not None:
+            # Update existing object
+            self._update_existing_object(closest_object_id, contact_data)
+        else:
+            # Create new object
+            self._create_new_object(contact_data, grid_map)
+
+    def _update_existing_object(self, object_id: str, contact_points: List[List[float]]) -> None:
+        """
+        Update an existing object with new contact points.
+
+        Args:
+            object_id: ID of the object to update
+            contact_points: List of contact points in grid coordinates
+        """
+        if object_id in self.object_dict:
+            # Add contact points to interaction pairs
+            self.object_dict[object_id]['interaction_pairs'].extend(contact_points)
+            # Update contact status
+            self.object_dict[object_id]['contact_status'] = 'contact'
+
+    def _create_new_object(self, contact_points: List[List[float]], grid_map: np.ndarray) -> None:
+        """
+        Create a new object based on contact points and grid map analysis.
+
+        Args:
+            contact_points: List of contact points in grid coordinates
+            grid_map: 2D numpy array representing the grid map
+        """
+        # Generate new object ID
+        object_count = len(self.object_dict)
+        new_object_id = f"object{object_count}"
+
+        # Extract region around the first contact point
+        region_points = self._extract_region_points(self.coordinate_transform(contact_points[0], to_grid=True), grid_map)
+
+        if len(region_points) < 3:
+            # warnings.warn(f"Insufficient points around {reference_point} to determine shape")
+            return
+
+        # Determine shape and parameters
+        reference_points = [self.coordinate_transform(i, to_grid=False) for i in region_points]
+        shape_type, shape_params = self._determine_shape(reference_points)
+
+        # Create new object entry
+        self.object_dict[new_object_id] = {
+            'material_property': [0.0, 0.0, 0.0],  # Default material properties
+            'contour_equation': {
+                'shape': shape_type,
+                'params': shape_params
+            },
+            'interaction_pairs': contact_points.copy(),
+            'contact_status': 'active'
+        }
+
+    def _extract_region_points(self, center_point: List[float], grid_map: np.ndarray, radius: int = 10) -> List[
+        List[float]]:
+        """
+        Extract grid points with value 1 within a radius around the center point.
+
+        Args:
+            center_point: [x, y] center point in grid coordinates
+            grid_map: 2D numpy array representing the grid map
+            radius: Search radius in grid cells
 
         Returns:
-            Contour equation dictionary
+            List of [x, y] coordinates of points with value 1
         """
-        # Convert contact point to grid coordinates
-        grid_contact = self.coordinate_transform(contact_point, to_grid=True)
-        grid_x, grid_y = grid_contact
+        cx, cy = center_point
+        height, width = grid_map.shape
 
-        # Find connected obstacle region around contact point
-        labeled_map, num_features = ndimage.label(grid_map)
-        contact_label = labeled_map[grid_y, grid_x]
+        region_points = []
 
-        if contact_label == 0:  # No obstacle at contact point
-            return {'shape': 'unknown', 'params': {}}
+        # Define search boundaries
+        x_min = max(0, cx - radius)
+        x_max = min(width, cx + radius + 1)
+        y_min = max(0, cy - radius)
+        y_max = min(height, cy + radius + 1)
 
-        # Get all points belonging to this obstacle
-        obstacle_points = np.argwhere(labeled_map == contact_label)
+        # Extract points with value 1 in the region
+        for x in range(x_min, x_max):
+            for y in range(y_min, y_max):
+                if grid_map[y, x] == 1:  # Note: grid_map is [y, x] indexed
+                    region_points.append([x, y])
 
-        if len(obstacle_points) < self.config.min_object_points:
-            return {'shape': 'unknown', 'params': {}}
+        return region_points
 
-        # Convert grid points to workspace coordinates
-        workspace_points = [self.coordinate_transform([x, y], to_grid=False)
-                            for y, x in obstacle_points]
+    def _determine_shape(self, points: List[List[float]]) -> Tuple[str, Dict[str, Any]]:
+        """
+        Determine the shape type (circle, triangle, quadrilateral) from a set of points.
 
-        # Calculate bounding box and basic shape properties
-        x_coords = [p[0] for p in workspace_points]
-        y_coords = [p[1] for p in workspace_points]
+        Args:
+            points: List of [x, y] coordinates
 
-        center_x = (min(x_coords) + max(x_coords)) / 2
-        center_y = (min(y_coords) + max(y_coords)) / 2
-        width = max(x_coords) - min(x_coords)
-        height = max(y_coords) - min(y_coords)
+        Returns:
+            Tuple of (shape_type, shape_parameters)
+        """
+        points_array = np.array(points)
 
-        # Simple shape classification
-        aspect_ratio = width / height if height > 0 else 1
-        area = width * height
-        filled_area = len(obstacle_points) * (self.x_range / self.grid_resolution) * (
-                    self.y_range / self.grid_resolution)
-        fill_ratio = filled_area / area if area > 0 else 0
+        # Try to fit a circle first
+        try:
+            center, radius = self._fit_circle(points_array)
+            if radius > 0:
+                return 'circle', {'center': center.tolist(), 'radius': float(radius)}
+        except:
+            pass
 
-        # Shape inference logic
-        if 0.8 <= aspect_ratio <= 1.2 and fill_ratio > 0.6:
-            # Likely circle or square
-            if fill_ratio > 0.7:
-                # Circle
-                radius = max(width, height) / 2
-                return {
-                    'shape': 'circle',
-                    'params': {
-                        'center': [center_x, center_y],
-                        'radius': radius
-                    }
-                }
+        # If circle fitting fails, try polygon shapes
+        try:
+            # Use convex hull to get boundary points
+            hull = spatial.ConvexHull(points_array)
+            hull_points = points_array[hull.vertices]
+
+            if len(hull_points) == 3:
+                return 'triangle', {'vertices': hull_points.tolist()}
+            elif len(hull_points) == 4:
+                return 'quadrilateral', {'vertices': hull_points.tolist()}
             else:
-                # Square
-                side_length = max(width, height)
-                return {
-                    'shape': 'square',
-                    'params': {
-                        'center': [center_x, center_y],
-                        'side_length': side_length
-                    }
-                }
-        elif fill_ratio > 0.5:
-            # Rectangle
-            return {
-                'shape': 'rectangle',
-                'params': {
-                    'center': [center_x, center_y],
-                    'width': width,
-                    'height': height
-                }
-            }
-        else:
-            # Triangle or complex shape - use convex hull or bounding polygon
-            try:
-                # Use DBSCAN to find main clusters
-                clustering = DBSCAN(eps=2, min_samples=5).fit(workspace_points)
-                unique_labels = set(clustering.labels_)
+                # For complex shapes, return as polygon
+                return 'polygon', {'vertices': hull_points.tolist()}
 
-                if len(unique_labels) == 2:  # Main cluster + noise
-                    main_cluster_points = [p for p, l in zip(workspace_points, clustering.labels_)
-                                           if l == 0]
-                    if len(main_cluster_points) >= 3:
-                        # Fit triangle to main cluster
-                        hull = spatial.ConvexHull(main_cluster_points)
-                        vertices = [main_cluster_points[i] for i in hull.vertices[:3]]
+        except:
+            # Fallback: use bounding box
+            min_x, min_y = np.min(points_array, axis=0)
+            max_x, max_y = np.max(points_array, axis=0)
+            center = [(min_x + max_x) / 2, (min_y + max_y) / 2]
+            return 'rectangle', {'center': center, 'width': max_x - min_x, 'height': max_y - min_y}
 
-                        return {
-                            'shape': 'triangle',
-                            'params': {
-                                'vertices': vertices
-                            }
-                        }
-            except:
-                pass
+    def _fit_circle(self, points: np.ndarray) -> Tuple[np.ndarray, float]:
+        """
+        Fit a circle to a set of points using least squares method.
 
-            # Fallback to rectangle
-            return {
-                'shape': 'rectangle',
-                'params': {
-                    'center': [center_x, center_y],
-                    'width': width,
-                    'height': height
-                }
-            }
+        Args:
+            points: Nx2 numpy array of [x, y] coordinates
+
+        Returns:
+            Tuple of (center, radius)
+        """
+        # Center of mass as initial guess
+        center = np.mean(points, axis=0)
+
+        # Calculate distances from center
+        distances = np.linalg.norm(points - center, axis=1)
+        radius = np.mean(distances)
+
+        return center, radius
+
+    def get_object_info(self, object_id: str) -> Dict[str, Any]:
+        """
+        Get information for a specific object.
+
+        Args:
+            object_id: ID of the object
+
+        Returns:
+            Object information dictionary
+        """
+        return self.object_dict.get(object_id, {})
+
+    def get_all_objects(self) -> Dict[str, Dict[str, Any]]:
+        """
+        Get the complete object dictionary.
+
+        Returns:
+            Complete object dictionary
+        """
+        return self.object_dict.copy()
+
 
     def process_tactile_data(self,
                              tactile_data: Dict[str, Any],
                              history_point_cloud: List[List[float]],
                              grid_map: np.ndarray,
-                             object_dict: Dict[str, Dict[str, Any]]) -> Tuple[
-        Dict[str, Dict[str, Any]], List[List[float]]]:
+                             object_dict: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Any], List[List[float]]]:
         """
         Process tactile data and update object dictionary and point cloud history.
 
@@ -277,15 +366,15 @@ class ObjectRecognitionAndStorage:
             Updated object dictionary and point cloud history
         """
         # Create deep copies to avoid modifying inputs
-        updated_object_dict = copy.deepcopy(object_dict)
+        self.object_dict = copy.deepcopy(object_dict)
         updated_history_point_cloud = copy.deepcopy(history_point_cloud)
 
         # Initialize object counter if not exists
-        if not any('object' in key for key in updated_object_dict.keys()):
+        if not any('object' in key for key in self.object_dict.keys()):
             object_counter = 0
         else:
             object_counter = max([int(key.replace('object', ''))
-                                  for key in updated_object_dict.keys()
+                                  for key in self.object_dict.keys()
                                   if key.startswith('object')], default=-1) + 1
 
         # Process contact data if available
@@ -295,72 +384,12 @@ class ObjectRecognitionAndStorage:
                 continue
 
             contact_position = contact_entry[0]
-            object_data = contact_entry[1] if len(contact_entry) > 1 else []
-
-            # Find existing object that contains contact position
-            matched_object_id = None
-            for obj_id, obj_data in updated_object_dict.items():
-                contour_eq = obj_data.get('contour_equation', {})
-                if self.is_point_in_contour(contact_position, contour_eq):
-                    matched_object_id = obj_id
-                    break
-
-            if matched_object_id:
-                # Update existing object
-                if object_data and len(object_data) >= 3:
-                    interaction_data = {
-                        'object_position': object_data[0],
-                        'object_velocity': object_data[1],
-                        'contact_force': object_data[2]
-                    }
-
-                    # Add to interaction pairs
-                    if 'interaction_pairs' not in updated_object_dict[matched_object_id]:
-                        updated_object_dict[matched_object_id]['interaction_pairs'] = []
-                    updated_object_dict[matched_object_id]['interaction_pairs'].append(interaction_data)
-
-                # Update object center if contact position is significantly different
-                contour_eq = updated_object_dict[matched_object_id].get('contour_equation', {})
-                if contour_eq.get('shape') in ['circle', 'square', 'rectangle']:
-                    current_center = contour_eq.get('params', {}).get('center', [0, 0])
-                    if np.linalg.norm(np.array(contact_position) - np.array(current_center)) > self.contact_threshold:
-                        contour_eq['params']['center'] = contact_position
-
-                # Set contact status
-                updated_object_dict[matched_object_id]['contact_status'] = True
-
+            contact_information_i = contact_entry[1] if len(contact_entry) > 1 else []
+            if contact_information_i:
+                self.object_update(contact_information_i, grid_map)
             else:
-                # Create new object
-                object_id = f"object{object_counter}"
-                object_counter += 1
+                pass
 
-                # Infer contour from grid map
-                contour_equation = self.object_contour_inference(grid_map, contact_position)
-
-                # Create new object entry
-                new_object = {
-                    'material_property': [0.0, 0.0, 0.0],
-                    'contour_equation': contour_equation,
-                    'interaction_pairs': [],
-                    'contact_status': True
-                }
-
-                # Add interaction data if available
-                if object_data and len(object_data) >= 3:
-                    interaction_data = {
-                        'object_position': object_data[0],
-                        'object_velocity': object_data[1],
-                        'contact_force': object_data[2]
-                    }
-                    new_object['interaction_pairs'].append(interaction_data)
-
-                updated_object_dict[object_id] = new_object
-
-                # Remove points near the new object from history point cloud
-                updated_history_point_cloud = [
-                    point for point in updated_history_point_cloud
-                    if not self.is_point_in_contour(point, contour_equation)
-                ]
 
         # Process approaching data
         approaching_data = tactile_data.get('approaching_data', [])
@@ -368,7 +397,7 @@ class ObjectRecognitionAndStorage:
             point_near_object = False
 
             # Check if point is near any existing object
-            for obj_data in updated_object_dict.values():
+            for obj_data in self.object_dict.values():
                 contour_eq = obj_data.get('contour_equation', {})
                 if self.is_point_in_contour(point, contour_eq):
                     point_near_object = True
@@ -381,7 +410,7 @@ class ObjectRecognitionAndStorage:
         # Update contact status for all objects
         contact_positions = [entry[0] for entry in contact_data if len(entry) > 0]
 
-        for obj_id, obj_data in updated_object_dict.items():
+        for obj_id, obj_data in self.object_dict.items():
             contour_eq = obj_data.get('contour_equation', {})
             has_contact = False
 
@@ -397,7 +426,7 @@ class ObjectRecognitionAndStorage:
         # Clean up history point cloud (remove duplicates and limit size)
         updated_history_point_cloud = self._clean_point_cloud(updated_history_point_cloud)
 
-        return updated_object_dict, updated_history_point_cloud
+        return self.object_dict, updated_history_point_cloud
 
     def _clean_point_cloud(self, point_cloud: List[List[float]],
                            max_points: int = 1000) -> List[List[float]]:

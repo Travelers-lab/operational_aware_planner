@@ -38,12 +38,11 @@ class MotionIntentRecognizer:
             Target point for the planner as 1x2 numpy array
         """
         # Validate input
-        print(motion_target, type(motion_target))
         if not isinstance(motion_target, list) or len(motion_target) != 2:
             raise ValueError("motion_target must be a 1x2 list")
 
         if not objects_dict:
-            print("No objects provided, returning original motion target")
+            # print("No objects provided, returning original motion target")
             return motion_target
 
         # Check each object for contact and material properties
@@ -51,16 +50,17 @@ class MotionIntentRecognizer:
             try:
                 # Check if object is in contact and has default material properties
                 if self._should_process_object(obj_data):
-                    print(f"Processing object {obj_id} with contact status: {obj_data['contact_status']}")
+                    # print(f"Processing object {obj_id} with contact status: {obj_data['contact_status']}")
 
                     # Extract center point from contour equation
                     center_point = self._extract_center_from_contour(obj_data['contour_equation'])
 
                     if center_point is not None:
-                        print(f"Found center point {center_point} for object {obj_id}")
+                        # print(f"Found center point {center_point} for object {obj_id}")
                         return center_point
                     else:
-                        print(f"Could not extract center from contour equation for object {obj_id}")
+                        pass
+                        # print(f"Could not extract center from contour equation for object {obj_id}")
 
             except Exception as e:
                 print(f"Error processing object {obj_id}: {str(e)}")

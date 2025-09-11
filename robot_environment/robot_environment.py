@@ -73,7 +73,7 @@ class Robot:
             trans_link.append(body_trans.copy())
         #计算传感器的位置，以变换矩阵的形式。
         sensor_translation_param = [
-                                    [0.0455, 0.0, 0.0],
+                                    [0.0455],
                                     [0.0185, -0.0265, 0.0],
                                     [0.0185, -0.0275, 0.0],
                                     [-0.0125, 0.0]]
@@ -125,20 +125,19 @@ class Robot:
         agent_state['vel'] = effector_info[6][:2]
         return agent_state
 
-    def load_environment(self, coordinate, fix_prob):
+    def load_environment(self, test_environments):
         # self.object.append(self.bullet_client.loadURDF(fileName=join(self.description_file, f'simulation_table/cylinder{1}.urdf'),
         #                             basePosition=np.array([0.5, 0.45, 1.01]),
         #                             baseOrientation=[0, 0, 0, 1],
         #                             flags=self.bullet_client.URDF_ENABLE_CACHED_GRAPHICS_SHAPES,
         #                             useFixedBase=0))
 
-        for i in range(len(coordinate)):
-            fixed_base = 1 if random.random() < fix_prob else 0
+        for i in range(len(test_environments)):
             self.object.append(self.bullet_client.loadURDF(fileName=join(self.description_file, f'simulation_table/object{random.randint(0, 8)}.urdf'),
-                                    basePosition=np.array([coordinate[i][0], coordinate[i][1], 1.01]),
+                                    basePosition=np.array([test_environments[i][0], test_environments[i][1], 1.01]),
                                     baseOrientation=[0, 0, 0, 1],
                                     flags=self.bullet_client.URDF_ENABLE_CACHED_GRAPHICS_SHAPES,
-                                    useFixedBase=fixed_base))
+                                    useFixedBase=test_environments[i][2]))
 
     def init_environment(self):
         rp = np.array([-1.5708, 2.5, 0, 0, 0, 0.0, 0., 0.0, 0, 0, 0, 0, 0, 0])
@@ -224,6 +223,14 @@ class Robot:
             J.append(p_c)
         return np.array(J).T
 
+    def tactile_perception(self):
+        contact_sensing = []
+        for i in self.object:
+            contact_info = self.bullet_client.getContactPoints(bodyA=self.robot,
+                                    bodyB=i, linkIndexA=11)
+            contact_sensing.append(contact_info)
+        return contact_sensing
+
     def cartesian_position_controls_step(self, pos):
         pos_control = pos
         # orn_control = self.bullet_client.getQuaternionFromEuler([0, 0, 0])
@@ -233,7 +240,7 @@ class Robot:
         for i in range(len(self.available_joint_indexes)):
             self.bullet_client.setJointMotorControl2(self.robot, self.available_joint_indexes[i],
                                                      self.bullet_client.POSITION_CONTROL, jointPoses[i])
-        return
+        return self._detect_collision()
 
     def solving_inverse_problem(self, pos):
         joint_pose = self.bullet_client.calculateInverseKinematics(self.robot, self.robotEndEffectorIndex,
@@ -249,12 +256,14 @@ class Robot:
 
     def torque_control_step(self, force):
         force.append(0)
-        joint_pos, joint_vel = self.get_joint_states()
-        linear_jacobian = self.kinematics.jacobian(6, joint_pos)
+        linear_jacobian = self.calculate_jacobian()
         J = np.array(linear_jacobian)
         J = J.T
-        tau_tal = J.dot(force)
-
+        contact_sensing = self.tactile_perception()
+        if contact_sensing:
+            tau_tal = J.dot(np.array(force)*1.3)
+        else:
+            tau_tal = J.dot(np.array(force))
         for i in range(len(self.available_joint_indexes)):
             self.bullet_client.setJointMotorControl2(bodyIndex=self.robot,
                                                      jointIndex=self.available_joint_indexes[i],

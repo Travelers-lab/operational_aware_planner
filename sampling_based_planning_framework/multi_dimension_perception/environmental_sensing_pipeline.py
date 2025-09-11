@@ -1,5 +1,6 @@
 import numpy as np
-from typing import Dict, List, Any, Optional, Union
+from typing import Tuple, Dict, List, Any, Optional, Union
+
 from sampling_based_planning_framework.multi_dimension_perception.multi_modal_sensing import TactileDataManager
 from sampling_based_planning_framework.multi_dimension_perception.memory_pool import ObjectRecognitionAndStorage
 from sampling_based_planning_framework.multi_dimension_perception.interactive_characteristics_inference import MechanicalPropertyInferrer
@@ -96,12 +97,13 @@ class MultiModalTactilePerceptionPipeline:
             tactile_data: Dictionary containing 'approaching_data' and 'contact_data'
         """
         # Process sensory data to update objects_dict and history_point_cloud
-        objects_dict, history_point_cloud = self.object_manager.process_tactile_data(
+        update_objects_dict, update_history_point_cloud = self.object_manager.process_tactile_data(
             tactile_data=tactile_data,
             grid_map=binary_grid_map,
             object_dict=objects_dict,
             history_point_cloud=history_point_cloud
         )
+        return update_objects_dict, update_history_point_cloud
 
     def infer_mechanical_properties(self) -> None:
         """
@@ -128,15 +130,15 @@ class MultiModalTactilePerceptionPipeline:
         )
 
         # Add the newly extracted point cloud to history
-        if point_cloud is not None and len(point_cloud) > 0:
-            self.history_point_cloud.append(point_cloud)
+        # if point_cloud is not None and len(point_cloud) > 0:
+        #     self.history_point_cloud.append(point_cloud)
 
         return point_cloud
 
     def run_full_pipeline(self,
                           objects_dict: Dict[str, Dict[str, Any]],
                           binary_grid_map: np.ndarray,
-                          history_point_cloud: List[List[float]]) -> List[List[float]]:
+                          history_point_cloud: List[List[float]]) -> Tuple[List[List[float]], Dict[str, Any], List[List[float]]]:
         """
         Execute the complete multi-modal tactile perception pipeline.
 
@@ -147,10 +149,11 @@ class MultiModalTactilePerceptionPipeline:
         tactile_data = self.acquire_tactile_data()
 
         # Step 2: Process sensory data to update object dictionary and point cloud history
-        self.process_sensory_data(tactile_data,
+        self.objects_dict, self.history_point_cloud = self.process_sensory_data(tactile_data,
                                   objects_dict,
                                   binary_grid_map,
                                   history_point_cloud)
+
 
         # Step 3: Infer mechanical properties
         self.infer_mechanical_properties()
@@ -158,7 +161,7 @@ class MultiModalTactilePerceptionPipeline:
         # Step 4: Extract point cloud
         point_cloud = self.extract_point_cloud()
 
-        return point_cloud
+        return point_cloud, self.objects_dict, self.history_point_cloud
 
     def get_objects_dict(self) -> Dict[str, Dict[str, Any]]:
         """

@@ -1,5 +1,7 @@
 import numpy as np
 from typing import List, Tuple, Optional, Dict
+
+from PyQt5.sip import array
 from scipy import interpolate
 import warnings
 
@@ -18,7 +20,7 @@ class SamplingPointOptimizer:
     """
 
     def __init__(self,
-                 interpolation_distance: float = 0.0002,
+                 interpolation_distance: float = 0.001,
                  interpolation_method: str = 'linear',
                  min_points_for_interpolation: int = 2):
         """
@@ -41,7 +43,7 @@ class SamplingPointOptimizer:
         self.interpolation_method = interpolation_method
         self.min_points_for_interpolation = min_points_for_interpolation
 
-    def _validate_input_points(self, sampled_points: List[np.ndarray]) -> None:
+    def _validate_input_points(self, sampled_points: List[np.ndarray]) -> List:
         """
         Validate the input sampled points.
 
@@ -63,9 +65,12 @@ class SamplingPointOptimizer:
         #     raise ValueError("All sampled points must have the same dimension")
 
         # Check if points are distinct
-        for i in range(len(sampled_points) - 1):
-            if np.array_equal(sampled_points[i], sampled_points[i + 1]):
-                warnings.warn(f"Consecutive points at indices {i} and {i + 1} are identical")
+        unique_points = []
+        for i in range(len(sampled_points)):
+            if i == 0 or not np.array_equal(sampled_points[i], sampled_points[i-1]):
+                unique_points.append(sampled_points[i])
+
+        return unique_points
 
     def _calculate_cumulative_distance(self, points: List[np.ndarray]) -> np.ndarray:
         """
@@ -111,7 +116,6 @@ class SamplingPointOptimizer:
             alpha = i / (num_points - 1)
             point = start_point + alpha * (end_point - start_point)
             interpolated_points.append(point)
-
         return interpolated_points
 
     def _spline_interpolation(self, sampled_points: List[np.ndarray]) -> List[np.ndarray]:
@@ -170,10 +174,12 @@ class SamplingPointOptimizer:
             ValueError: If input points are invalid
         """
         # Validate input points
-        self._validate_input_points(sampled_points)
+        sampled_points = self._validate_input_points(sampled_points)
+        # print(f"sampled_point:", sampled_points)
 
         # If only two points, use simple linear interpolation
-        if len(sampled_points) == 2:
+        length = len(sampled_points)
+        if length == 2:
             start_point = sampled_points[0]
             end_point = sampled_points[1]
             segment_length = np.linalg.norm(end_point - start_point)
@@ -183,7 +189,7 @@ class SamplingPointOptimizer:
         try:
             return self._spline_interpolation(sampled_points)
         except Exception as e:
-            warnings.warn(f"Spline interpolation failed: {e}. Falling back to piecewise linear interpolation.")
+
             return self._piecewise_linear_interpolation(sampled_points)
 
     def _piecewise_linear_interpolation(self, sampled_points: List[np.ndarray]) -> List[np.ndarray]:

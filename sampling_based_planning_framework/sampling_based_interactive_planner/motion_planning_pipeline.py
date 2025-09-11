@@ -17,7 +17,7 @@ class MotionPlanningPipeline:
     """
 
     def __init__(self,
-                 interpolation_distance: float = 0.0002,
+                 interpolation_distance: float = 0.001,
                  interpolation_method: str = 'cubic',
                  rrt_connect_params: Optional[Dict[str, Any]] = None):
         """

@@ -43,10 +43,10 @@ class BinaryMapGenerator:
         self.grid.fill(0)
 
         # Convert input to standardized numpy array format
-        points = self._validate_and_convert(coordinates)
+        # points = self._validate_and_convert(coordinates)
 
         # Process each coordinate pair
-        for x, y in points:
+        for x, y in coordinates:
             # Convert to integer indices
             ix = int(round(x))
             iy = int(round(y))

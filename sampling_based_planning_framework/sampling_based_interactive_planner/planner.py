@@ -23,7 +23,7 @@ class RRTConnectPlanner:
 
     def __init__(
         self,
-        step_size: int = 2,
+        step_size: int = 5,
         max_attempts: int = 5000,
         radius: int = 10,
         length_weight: float = 1.0,
@@ -56,16 +56,16 @@ class RRTConnectPlanner:
         self._cost_map: Optional[np.ndarray] = None
 
     def plan(
-        self,
-        cost_map: np.ndarray,
-        motion_mission: Dict[str, List[int]],
-        visualize: bool = False
+            self,
+            cost_map: np.ndarray,
+            motion_mission: Dict[str, List[int]],
+            visualize: bool = False
     ) -> Dict[str, Any]:
         """
         Plan a path using RRT-Connect algorithm.
 
         Args:
-            cost_map: 128x128 numpy array, values in [0, 1], 1=obstacle.
+            cost_map: 100x100 numpy array, values in [0, 1], 1=obstacle.
             motion_mission: Dict with 'start_position' and 'target_position' as [x, y].
             visualize: If True, generates visualization data.
 
@@ -87,6 +87,19 @@ class RRTConnectPlanner:
         goal = tuple(motion_mission["target_position"])
         obstacle_mask = (cost_map == 1)
 
+        # Check if start and goal are very close and directly reachable
+        if self._are_points_close_and_reachable(start, goal, obstacle_mask, cost_map.shape):
+            path = [start, goal]
+            result: Dict[str, Any] = {
+                "success": True,
+                "path": path
+            }
+            if visualize:
+                result["sampled_points"] = [start, goal]
+                result["edges"] = [(start, goal)]
+                self._visualize_result(cost_map, path, [start, goal], [(start, goal)])
+            return result
+
         # Trees: node -> parent
         tree_start: Dict[Tuple[int, int], Optional[Tuple[int, int]]] = {start: None}
         tree_goal: Dict[Tuple[int, int], Optional[Tuple[int, int]]] = {goal: None}
@@ -99,67 +112,147 @@ class RRTConnectPlanner:
         success = False
         path: List[Tuple[int, int]] = []
 
-        try:
-            for attempt in range(self.max_attempts):
-                # Uniformly sample a random point
-                rand_point = (
-                    int(np.random.randint(0, cost_map.shape[0])),
-                    int(np.random.randint(0, cost_map.shape[1]))
-                )
-                self._sampled_points.append(rand_point)
+        # 添加计数器，避免无限循环
+        consecutive_failures = 0
+        max_consecutive_failures = 100  # 连续失败阈值
 
-                # Extend start tree towards sampled point
-                nearest_start = self._nearest_node(rand_point, nodes_start)
-                new_start = self._steer(nearest_start, rand_point)
-                if self._is_valid_sample(new_start, obstacle_mask, cost_map.shape):
-                    if self._check_line_segment(nearest_start, new_start, obstacle_mask, cost_map.shape):
-                        tree_start[new_start] = nearest_start
-                        nodes_start.append(new_start)
-                        self._edges.append((nearest_start, new_start))
+        for attempt in range(self.max_attempts):
+            # Uniformly sample a random point
+            rand_point = (
+                int(np.random.randint(0, cost_map.shape[0])),
+                int(np.random.randint(0, cost_map.shape[1]))
+            )
+            self._sampled_points.append(rand_point)
 
-                        # Try to connect goal tree to new_start
-                        nearest_goal = self._nearest_node(new_start, nodes_goal)
-                        new_goal = self._steer(nearest_goal, new_start)
-                        if self._is_valid_sample(new_goal, obstacle_mask, cost_map.shape):
-                            if self._check_line_segment(nearest_goal, new_goal, obstacle_mask, cost_map.shape):
-                                tree_goal[new_goal] = nearest_goal
-                                nodes_goal.append(new_goal)
-                                self._edges.append((nearest_goal, new_goal))
+            # 记录本次迭代是否成功扩展
+            iteration_success = False
 
-                                # Check if trees are connected
-                                if self._is_connected(new_start, new_goal, obstacle_mask, cost_map.shape):
-                                    path = self._reconstruct_path(tree_start, tree_goal, new_start, new_goal)
-                                    success = True
-                                    break
+            # Extend start tree towards sampled point
+            nearest_start = self._nearest_node(rand_point, nodes_start)
+            new_start = self._steer(nearest_start, rand_point)
 
-                # Swap trees for bidirectional growth
+            # 检查新点是否有效且与最近点不同
+            if (not np.array_equal(new_start, nearest_start) and
+                    self._is_valid_sample(new_start, obstacle_mask, cost_map.shape) and
+                    self._check_line_segment(nearest_start, new_start, obstacle_mask, cost_map.shape)):
+
+                tree_start[new_start] = nearest_start
+                nodes_start.append(new_start)
+                self._edges.append((nearest_start, new_start))
+                iteration_success = True
+
+                # Try to connect goal tree to new_start
+                nearest_goal = self._nearest_node(new_start, nodes_goal)
+                new_goal = self._steer(nearest_goal, new_start)
+
+                # 检查目标树的新点是否有效且与最近点不同
+                if (not np.array_equal(new_goal, nearest_goal) and
+                        self._is_valid_sample(new_goal, obstacle_mask, cost_map.shape) and
+                        self._check_line_segment(nearest_goal, new_goal, obstacle_mask, cost_map.shape)):
+
+                    tree_goal[new_goal] = nearest_goal
+                    nodes_goal.append(new_goal)
+                    self._edges.append((nearest_goal, new_goal))
+                    iteration_success = True
+
+                    # Check if trees are connected
+                    if self._is_connected(new_start, new_goal, obstacle_mask, cost_map.shape):
+                        path = self._reconstruct_path(tree_start, tree_goal, new_start, new_goal)
+                        success = True
+                        break
+
+            # 更新连续失败计数器
+            if iteration_success:
+                consecutive_failures = 0
+            else:
+                consecutive_failures += 1
+
+            # 如果连续失败次数过多，提前终止
+            if consecutive_failures >= max_consecutive_failures:
+                print(f"Warning: {max_consecutive_failures} consecutive failures, terminating early")
+                break
+
+            # Swap trees for bidirectional growth (只在成功扩展时交换)
+            if iteration_success:
                 tree_start, tree_goal = tree_goal, tree_start
                 nodes_start, nodes_goal = nodes_goal, nodes_start
 
-            if not success:
-                # No connection found, return best partial path
-                best_cost = float('inf')
-                best_path: List[Tuple[int, int]] = []
-                for node in nodes_start:
-                    partial_path = self._reconstruct_partial_path(tree_start, node)
+        if not success:
+            # No connection found, return best partial path
+            best_cost = float('inf')
+            best_path: List[Tuple[int, int]] = []
+
+            # 检查两棵树中哪棵有更好的路径
+            for tree, nodes in [(tree_start, nodes_start), (tree_goal, nodes_goal)]:
+                for node in nodes:
+                    partial_path = self._reconstruct_partial_path(tree, node)
                     cost = self._calculate_path_cost(partial_path)
                     if cost < best_cost:
                         best_cost = cost
                         best_path = partial_path
-                path = best_path
 
-            result: Dict[str, Any] = {
-                "success": success,
-                "path": path
-            }
-            if visualize:
-                result["sampled_points"] = self._sampled_points
-                result["edges"] = self._edges
-                self._visualize_result(cost_map, path, self._sampled_points, self._edges)
-            return result
+            path = best_path
 
-        except Exception as e:
-            raise RuntimeError(f"Planning failed: {e}")
+        # 去除路径中的重复点
+        path = self._remove_duplicate_points(path)
+
+        result: Dict[str, Any] = {
+            "success": success,
+            "path": path
+        }
+        if visualize:
+            result["sampled_points"] = self._sampled_points
+            result["edges"] = self._edges
+            self._visualize_result(cost_map, path, self._sampled_points, self._edges)
+        return result
+
+    def _remove_duplicate_points(self, path: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
+        """
+        去除路径中的连续重复点。
+
+        Args:
+            path: 原始路径
+
+        Returns:
+            去除重复点后的路径
+        """
+        if not path:
+            return path
+
+        cleaned_path = [path[0]]
+        for i in range(1, len(path)):
+            if not np.array_equal(path[i], path[i - 1]):
+                cleaned_path.append(path[i])
+
+        return cleaned_path
+
+
+    def _are_points_close_and_reachable(
+        self,
+        pt1: Tuple[int, int],
+        pt2: Tuple[int, int],
+        obstacle_mask: np.ndarray,
+        map_shape: Tuple[int, int]
+    ) -> bool:
+        """
+        Check if two points are very close and directly reachable.
+
+        Args:
+            pt1: First point.
+            pt2: Second point.
+            obstacle_mask: Boolean mask of obstacles.
+            map_shape: Shape of the map.
+
+        Returns:
+            True if points are close and reachable, False otherwise.
+        """
+        # Check if points are within step_size distance
+        dist = np.linalg.norm(np.array(pt1) - np.array(pt2))
+        if dist <= self.step_size:
+            # Check if the direct line segment is collision-free
+            if self._check_line_segment(pt1, pt2, obstacle_mask, map_shape):
+                return True
+        return False
 
     def _validate_inputs(
         self,
@@ -180,8 +273,8 @@ class RRTConnectPlanner:
         """
         if not isinstance(cost_map, np.ndarray):
             raise ValueError("cost_map must be a numpy array.")
-        if cost_map.shape != (128, 128):
-            raise ValueError("cost_map must have shape (128, 128).")
+        if cost_map.shape != (100, 100):
+            raise ValueError("cost_map must have shape (100, 100).")
         if not np.all((0 <= cost_map) & (cost_map <= 1)):
             raise ValueError("cost_map values must be in [0, 1].")
         if not isinstance(motion_mission, dict):
@@ -193,7 +286,7 @@ class RRTConnectPlanner:
             if (not isinstance(pos, (list, tuple)) or len(pos) != 2 or
                 not all(isinstance(x, int) for x in pos)):
                 raise ValueError(f"{key} must be a list of two integers.")
-            if not (0 <= pos[0] < 128 and 0 <= pos[1] < 128):
+            if not (0 <= pos[0] < 100 and 0 <= pos[1] < 100):
                 raise ValueError(f"{key} coordinates out of bounds.")
         if not isinstance(visualize, bool):
             raise ValueError("visualize must be a boolean.")
@@ -451,7 +544,7 @@ class RRTConnectPlanner:
         plt.show()
 
 if __name__ == "__main__":
-    cost_map = np.zeros((128, 128))
+    cost_map = np.zeros((100, 100))
     cost_map[20:30, 20:30] = 0.5
 
     cost_map[30:45, 50:65] = 1

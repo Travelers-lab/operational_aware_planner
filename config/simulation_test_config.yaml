@@ -12,7 +12,7 @@ motion_planning_config:
     body_link: [11]
   motion_planning_config:
     operation_limits: {}
-    position_K: [100.0, 100.0]
+    position_K: [1.0, 1.0]
   simulation_test_config:
     results_dir: "/assets/"
     num_tests: 100

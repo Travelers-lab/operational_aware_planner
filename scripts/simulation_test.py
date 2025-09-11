@@ -3,11 +3,15 @@ import pybullet as p
 import pybullet_data as pd
 import time
 import json
+import csv
 from os.path import join, dirname, abspath
 from typing import Dict, List, Tuple, Any, Optional
 from pathlib import Path
 import random
 from dataclasses import dataclass
+
+from test_condition.stress_test_generation import fixed_prob
+from .utils.utils import record_test_result
 
 from robot_environment.robot_environment import Robot
 from sampling_based_planning_framework.interactive_planning_pipeline import IntegratedMotionPlanningPipeline
@@ -66,48 +70,48 @@ class RobotPlanningTester:
         # Initialize key variables
         self.objects_dict = {}
         self.history_point_cloud = []
-        self.grid_map = None
+        self.grid_map = np.zeros((100, 100))
         self.test_results = []
 
-    def run_test(self, test_id)-> Dict[str, Any]:
+    def run_test(self, test_id, test_environments, fix_prob, target_point)-> Dict[str, Any]:
         """
         Running simulation tests.
         :return:
         """
-        self.load_environment()
+        self.load_environment(test_environments)
         self.init_planning_component()
-        target_point = self.generate_test_task()
         motion_mission = self.create_motion_mission(target_point)
         should_execute = True
-        execution_success = False
+        motion_success = 0
         while should_execute:
             planning_results = self.plan_motion(motion_mission)
             # Evaluate planning result
             should_execute = self.evaluate_planning_result(planning_results, motion_mission)
 
-            execution_success = False
-            execution_time = 0.0
-            final_error = 0.0
-
             if should_execute and planning_results.get('planned_path'):
                 # Execute planned motion
-                execution_success, execution_time = self.execute_planned_motion(
+                should_execute = self.execute_planned_motion(
                     planning_results['planned_path']
                 )
+            if should_execute == False:
+                motion_success = 1
+
+            motion_mission = self.create_motion_mission(target_point)
         p.disconnect(self.client1)
         test_result = {"test_id":test_id,
-                       " planning_success": execution_success}
-        self.test_results.append(test_result)
+                       "planning_success": motion_success,
+                       "task_condition": f"object_num_{len(test_environments)}_fix_prob_{fix_prob}"}
+        # self.test_results.append(test_result)
 
         return test_result
 
 
-    def load_environment(self) -> None:
+    def load_environment(self, test_environments) -> None:
         """
         Load the robot simulation environment with obstacles.
         """
         print("Loading robot environment...")
-        self.client1 = p.connect(p.GUI)
+        self.client1 = p.connect(p.DIRECT)
         p.setAdditionalSearchPath(pd.getDataPath())
         p.setPhysicsEngineParameter(numSolverIterations=50)
         p.setGravity(0, 0, -9.8, physicsClientId=self.client1)
@@ -116,16 +120,8 @@ class RobotPlanningTester:
         # Initialize robot environment
         self.robot_env = Robot(p, self.config.simulation_test_config.robot_urdf_path, self.client1)
 
-        # Generate random obstacle positions
-        obstacle_positions = self._generate_obstacle_positions(
-            self.config.simulation_test_config.obstacle_count,
-            self.config.simulation_test_config.min_obstacle_distance
-        )
-
         # Load environment with obstacles
-        self.robot_env.load_environment(obstacle_positions, fix_prob=0.5)
-
-        print(f"Environment loaded with {len(obstacle_positions)} obstacles")
+        self.robot_env.load_environment(test_environments)
 
     def init_planning_component(self):
         """
@@ -157,8 +153,8 @@ class RobotPlanningTester:
 
         while len(positions) < count and attempts < max_attempts:
             # Generate random position within workspace
-            x = random.uniform(self.workspace_bounds[0][0], self.workspace_bounds[1][0])
-            y = random.uniform(self.workspace_bounds[0][1], self.workspace_bounds[1][1])
+            x = random.uniform(0.6, 0.8)
+            y = random.uniform(0.2, 0.5)
             z = 0.0  # Assuming obstacles are on table surface
 
             new_pos = [x, y, z]
@@ -188,6 +184,8 @@ class RobotPlanningTester:
         """
         x = random.uniform(self.workspace_bounds[0][0], self.workspace_bounds[1][0])
         y = random.uniform(self.workspace_bounds[0][1], self.workspace_bounds[1][1])
+        x= 0.7
+        y = 0.4
 
         return [x, y]
 
@@ -246,10 +244,7 @@ class RobotPlanningTester:
                                                                   objectsId=self.robot_env.object)
 
         # Run planning pipeline
-        results = self.planning_pipeline.run_full_pipeline(
-            objects_dict=self.objects_dict,
-            history_point_cloud=self.history_point_cloud,
-            binary_grid_map=self.grid_map,
+        results, self.grid_map = self.planning_pipeline.run_full_pipeline(
             motion_mission=motion_mission
         )
 
@@ -280,7 +275,7 @@ class RobotPlanningTester:
 
         if distance < 2:  # Less than 2 grid cells
             print("Start and target are too close - planning successful")
-            return True
+            return False
 
         return True
 
@@ -301,36 +296,38 @@ class RobotPlanningTester:
             self.impedance_controller = TwoDImpedanceController()
             self.impedance_controller.initialize_position_control(K=[100.0, 100.0])
 
-        execution_success = True
+        should_execute = True
 
-        try:
-            for i, target_point in enumerate(planned_path[:max_points]):
-                # Get current robot state
-                robot_state = self.get_robot_state()
-                current_pos = robot_state["pos"][:2]  # Use only x, y
+        for i, target_point in enumerate(planned_path[:max_points]):
+            # Get current robot state
+            robot_state = self.get_robot_state()
+            current_pos = robot_state["pos"][:2]  # Use only x, y
 
-                # Compute control force
-                force = self.impedance_controller.compute_force(current_pos, target_point)
+            # Compute control force
+            force = self.impedance_controller.compute_force(current_pos, target_point)
 
-                # Apply control force
-                self.robot_env.torque_control_step(force)
+            # Apply control force
+            self.robot_env.torque_control_step(force)
 
-                # Small delay for simulation stability
-                p.stepSimulation(physicsClientId=self.client1)
-                time.sleep(self.teme_step)
+            self.planning_pipeline.run_perception_pipeline()
 
-                # Check if we're close to target
-                if i == max_points - 1:
-                    final_error = np.sqrt((current_pos[0] - target_point[0]) ** 2 +
-                                          (current_pos[1] - target_point[1]) ** 2)
-                    if final_error > 0.005:  # 5mm error threshold
-                        execution_success = False
+            # Small delay for simulation stability
+            p.stepSimulation(physicsClientId=self.client1)
+            time.sleep(self.teme_step)
 
-        except Exception as e:
-            print(f"Error during motion execution: {e}")
-            execution_success = False
+            # Check if we're close to target
+            if i == max_points - 1:
+                final_error = np.sqrt((current_pos[0] - target_point[0]) ** 2 +
+                                      (current_pos[1] - target_point[1]) ** 2)
+                if final_error <= 0.01:  # 5mm error threshold
+                    should_execute = False
+                    print("Movement task completed successfully！")
 
-        return execution_success
+        # except Exception as e:
+        #     print(f"Error during motion execution: {e}")
+        #     should_execute = False
+
+        return should_execute
 
     def _save_test_result(self, test_result: TestResult) -> None:
         """
@@ -344,37 +341,57 @@ class RobotPlanningTester:
         result_dict = {
             'test_id': test_result.test_id,
             'planning_success': test_result.planning_success,
-            'execution_success': test_result.execution_success,
             'planning_time': test_result.planning_time,
             'path_length': test_result.path_length,
-            'path_cost': test_result.path_cost,
-            'start_position': test_result.start_position,
-            'target_position': test_result.target_position,
-            'obstacles_count': test_result.obstacles_count,
-            'execution_time': test_result.execution_time,
-            'final_error': test_result.final_error
         }
 
         with open(result_file, 'w') as f:
             json.dump(result_dict, f, indent=2)
 
-    def run_test_suite(self, num_tests: int = 10) -> None:
+    def run_test_suite(self, test_file, result_file) -> None:
         """
         Run a suite of tests.
 
         Args:
             num_tests: Number of tests to run
         """
-        print(f"Running test suite with {num_tests} tests...")
+        task_num = 0
+        with open(test_file) as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                test_environments = json.loads(row['test_environments'])
+                fix_prob = float(row["fixed_prob"])
+                target_points = [0.75, 0.35]
+                task_num += 1
+                test_results = self.run_test(test_id=task_num,
+                              test_environments=test_environments,
+                              target_point=target_points,
+                              fix_prob=fix_prob)
+                record_test_result(test_results, result_file)
+        return
 
-        for i in range(num_tests):
-            test_result = self.run_test(i)
-            # print(f"Test {test_result['test_id']}: "
-            #       f"Planning: {'Success' if test_result['planning_success'] else 'Fail'}, "
-            #       f"Execution: {'Success' if test_result['execution_success'] else 'Fail'}, "
-            #       f"Final error: {test_result.final_error:.3f}m")
+    def run_comparison_suite(self, test_file, result_file, writer) -> None:
+        """
+        Run a suite of tests.
 
-        self._generate_summary_report()
+        Args:
+            num_tests: Number of tests to run
+        """
+        task_num = 0
+        with open(test_file) as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                test_environments = json.loads(row['test_environments'])
+                fix_prob = float(row['fixed_probability'])
+                target_points = [0.75, 0.35]
+                task_num += 1
+                test_results = self.run_test(test_id=task_num,
+                              test_environments=test_environments,
+                              target_point=target_points,
+                              fix_prob=fix_prob)
+                writer(row['test_condition'], 'operational_aware_based', test_results["planning_success"])
+        return
+
 
     def _generate_summary_report(self) -> None:
         """

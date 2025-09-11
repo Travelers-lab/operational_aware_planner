@@ -11,9 +11,9 @@ import json
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Tuple, List
+from typing import Dict, Any
 from tqdm import tqdm
-from utils.utils import NumpyEncoder
+from scripts.utils.utils import NumpyEncoder
 
 from os.path import join, dirname, abspath
 from scripts.data_loader import DataLoaderFactory

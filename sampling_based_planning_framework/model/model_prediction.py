@@ -205,8 +205,9 @@ class MapCompletionPredictor:
                     prediction = prediction[0, 0]  # (H, W)
                 elif prediction.shape[0] == 1:
                     prediction = prediction[0]  # (C, H, W) or (H, W) if C=1
+            prediction_binary = (prediction > 0.5).astype(int)
 
-            return prediction
+            return prediction_binary
 
         except Exception as e:
             logger.error(f"Error during prediction: {e}")

@@ -54,12 +54,13 @@ class MechanicalPropertyInferrer:
                     # Update material properties
                     obj_data['material_property'] = coefficients.tolist()
 
-                    print(f"Inferred properties for object {obj_id}: {coefficients}")
+                    # print(f"Inferred properties for object {obj_id}: {coefficients}")
                 else:
-                    print(f"Skipping object {obj_id}: insufficient data or properties already set")
+                    pass
+                    # print(f"Skipping object {obj_id}: insufficient data or properties already set")
 
             except Exception as e:
-                print(f"Error processing object {obj_id}: {str(e)}")
+                # print(f"Error processing object {obj_id}: {str(e)}")
                 continue
 
         return updated_objects

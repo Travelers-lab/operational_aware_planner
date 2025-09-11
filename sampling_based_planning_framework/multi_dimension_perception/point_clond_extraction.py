@@ -90,7 +90,6 @@ class PointCloudExtractor:
             elif shape_type == ShapeType.TRIANGLE.value:
                 return self._sample_triangle_points(params)
             else:
-                print(f"Unsupported shape type: {shape_type}")
                 return []
 
         except Exception as e:
